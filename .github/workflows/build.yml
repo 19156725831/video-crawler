@@ -3,8 +3,8 @@ name: Build EXE
 on:
   push:
     tags:
-      - 'v*'   # 推送 v1.0.0 这样的标签时触发打包
-  workflow_dispatch:  # 也支持手动点按钮触发
+      - 'v*'
+  workflow_dispatch:
 
 jobs:
   build:
@@ -33,16 +33,16 @@ jobs:
 
       - name: Build EXE with PyInstaller
         run: |
-          pyinstaller -F --collect-all yt_dlp --collect-all bs4 --hidden-import requests --add-binary "ffmpeg.exe;." crawler.py
+          pyinstaller -F --collect-all yt_dlp --collect-all bs4 --hidden-import requests --add-binary "ffmpeg.exe;." video-crawler.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: video-crawler-exe
-          path: dist/crawler.exe
+          path: dist/video-crawler.exe
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: dist/crawler.exe
+          files: dist/video-crawler.exe
