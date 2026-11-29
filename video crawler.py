@@ -9,7 +9,13 @@ import requests
 from bs4 import BeautifulSoup
 import webbrowser
 
-# ========= 常见搜索URL模板（自动猜测） =========
+# ============================================================
+# Universal Video Search & Downloader v10.0
+# Usage: Enter any website URL -> enter keyword -> pick video -> download
+# Search fallback: native yt-dlp search -> HTML scraping -> browser fallback
+# ============================================================
+
+# Common search URL patterns to try auto-detecting
 SEARCH_PATTERNS = [
     "/search?q={kw}",
     "/search/{kw}",
@@ -25,16 +31,16 @@ SEARCH_PATTERNS = [
     "/result?q={kw}",
 ]
 
-# ========= 视频链接特征（用于从搜索页提取视频URL） =========
+# Regex patterns to identify video links on search result pages
 VIDEO_PATTERNS = [
-    re.compile(r'/video/[A-Za-z0-9]+'),           # B站
-    re.compile(r'/watch\?v=[A-Za-z0-9_-]+'),      # YouTube
-    re.compile(r'/v/[A-Za-z0-9]+'),               # 通用
-    re.compile(r'/video/[0-9]+'),                 # 腾讯/西瓜等
-    re.compile(r'/show/[A-Za-z0-9]+'),            # 优酷等
-    re.compile(r'/play/[A-Za-z0-9]+'),            # 通用播放页
-    re.compile(r'\.mp4(\?|$)'),                   # 直链mp4
-    re.compile(r'/detail/[A-Za-z0-9]+'),          # 通用详情页
+    re.compile(r'/video/[A-Za-z0-9]+'),
+    re.compile(r'/watch\?v=[A-Za-z0-9_-]+'),
+    re.compile(r'/v/[A-Za-z0-9]+'),
+    re.compile(r'/video/[0-9]+'),
+    re.compile(r'/show/[A-Za-z0-9]+'),
+    re.compile(r'/play/[A-Za-z0-9]+'),
+    re.compile(r'\.mp4(\?|$)'),
+    re.compile(r'/detail/[A-Za-z0-9]+'),
 ]
 
 HEADERS = {
@@ -44,7 +50,7 @@ HEADERS = {
 
 
 def normalize_site(url):
-    """把用户输入的网址规范化为 https://xxx.com 形式"""
+    """Normalize user input to https://domain.com format."""
     url = url.strip()
     if not url.startswith(('http://', 'https://')):
         url = 'https://' + url
@@ -53,12 +59,11 @@ def normalize_site(url):
 
 
 def ytdlp_native_search(site_domain, keyword, num=8):
-    """尝试用 yt-dlp 内置搜索（如果支持该平台）"""
-    # 识别常见平台，映射到 yt-dlp 的搜索前缀
+    """Attempt to use yt-dlp built-in search for known platforms."""
     domain_map = {
-        'bilibili.com':   'bilisearch',
-        'youtube.com':    'ytsearch',
-        'youtu.be':       'ytsearch',
+        'bilibili.com': 'bilisearch',
+        'youtube.com':  'ytsearch',
+        'youtu.be':     'ytsearch',
     }
     prefix = None
     for dom, p in domain_map.items():
@@ -90,7 +95,7 @@ def ytdlp_native_search(site_domain, keyword, num=8):
                 elif prefix == 'ytsearch' and vurl and not vurl.startswith('http'):
                     vurl = 'https://www.youtube.com/watch?v=' + vurl
                 videos.append({
-                    'title': entry.get('title', '未知标题'),
+                    'title': entry.get('title', 'Unknown'),
                     'url': vurl,
                 })
         return videos if videos else None
@@ -99,7 +104,7 @@ def ytdlp_native_search(site_domain, keyword, num=8):
 
 
 def fetch_search_results(site_url, keyword, max_results=10):
-    """尝试自动拼接搜索URL，抓取搜索结果页里的视频链接"""
+    """Auto-guess search URL and scrape video links from result page."""
     kw_encoded = urllib.parse.quote(keyword)
     session = requests.Session()
     session.headers.update(HEADERS)
@@ -113,30 +118,21 @@ def fetch_search_results(site_url, keyword, max_results=10):
             resp = session.get(search_url, timeout=10, allow_redirects=True)
             if resp.status_code != 200:
                 continue
-            # 尝试解码
             resp.encoding = resp.apparent_encoding or 'utf-8'
             soup = BeautifulSoup(resp.text, 'html.parser')
 
-            # 提取所有 a 标签
             for a in soup.find_all('a', href=True):
                 href = a['href']
                 text = a.get_text(strip=True)
                 if not text or len(text) < 4:
                     continue
 
-                # 转绝对链接
                 full_url = urljoin(search_url, href)
 
-                # 检查是否像视频链接
-                is_video = False
-                for pat in VIDEO_PATTERNS:
-                    if pat.search(full_url):
-                        is_video = True
-                        break
+                is_video = any(p.search(full_url) for p in VIDEO_PATTERNS)
                 if not is_video:
                     continue
 
-                # 必须是目标站点内的链接
                 if urlparse(full_url).netloc != urlparse(site_url).netloc:
                     continue
 
@@ -160,7 +156,7 @@ def fetch_search_results(site_url, keyword, max_results=10):
 
 
 def download(url, save_dir):
-    """调用 yt-dlp 下载"""
+    """Invoke yt-dlp to download video."""
     cmd = [
         sys.executable, "-m", "yt_dlp",
         "-o", os.path.join(save_dir, "%(title)s.%(ext)s"),
@@ -169,11 +165,11 @@ def download(url, save_dir):
     ]
     try:
         subprocess.run(cmd, check=True)
-        print(f"\n✅ 下载完成！保存到 {save_dir} 文件夹。")
+        print(f"\n[OK] Download complete! Saved to {save_dir}/ folder.")
     except subprocess.CalledProcessError:
-        print("\n❌ 下载失败：链接无效 / 需会员 / 平台限制。")
+        print("\n[ERROR] Download failed: invalid link, member-only, or restricted.")
     except Exception as e:
-        print(f"\n❌ 出错：{e}")
+        print(f"\n[ERROR] {e}")
 
 
 def main():
@@ -181,95 +177,92 @@ def main():
     if not os.path.exists(save_dir):
         os.makedirs(save_dir)
 
-    print("="*55)
-    print("        自定义站点视频搜索下载器 v10.0")
-    print("="*55)
-    print("用法：输入任意网站网址 → 输入关键词 → 选视频下载")
-    print("程序会自动搜索该网站，搜不到会打开浏览器兜底")
-    print("="*55)
+    print("=" * 55)
+    print("   Universal Video Searcher & Downloader  v10.0")
+    print("=" * 55)
+    print("Enter any website URL -> enter keyword -> pick & download")
+    print("Supports English and Chinese keywords.")
+    print("=" * 55)
 
     while True:
-        print("\n【1】输入网站搜索下载")
-        print("【2】直接粘贴链接下载")
-        print("【q】退出")
-        mode = input("\n请选择：").strip().lower()
+        print("\n[1] Search & download from a website")
+        print("[2] Paste link directly to download")
+        print("[q] Quit")
+        mode = input("\nChoose: ").strip().lower()
 
         if mode == 'q':
-            print("再见！")
+            print("Goodbye!")
             break
 
         if mode == '2':
-            url = input("请粘贴视频链接：").strip()
+            url = input("Paste video URL: ").strip()
             if url:
                 download(url, save_dir)
             continue
 
         if mode != '1':
-            print("无效选项。")
+            print("Invalid option.")
             continue
 
-        # ===== 输入网站 =====
-        site_input = input("\n请输入网站网址（例如 bilibili.com 或 https://v.qq.com）：").strip()
+        site_input = input("\nEnter website URL (e.g. bilibili.com or https://v.qq.com): ").strip()
         if not site_input:
-            print("网址不能为空。")
+            print("URL cannot be empty.")
             continue
         site_url = normalize_site(site_input)
         site_domain = urlparse(site_url).netloc
-        print(f"目标网站：{site_url}")
+        print(f"Target site: {site_url}")
 
-        # ===== 输入关键词 =====
-        keyword = input("请输入视频名称/关键词（中英文均可）：").strip()
+        keyword = input("Enter video keyword (English/Chinese): ").strip()
         if not keyword:
-            print("关键词不能为空。")
+            print("Keyword cannot be empty.")
             continue
 
-        # ===== 第一层：yt-dlp 内置搜索（B站/YouTube 等） =====
-        print(f"\n[1/3] 正在尝试内置搜索...")
+        # Layer 1: yt-dlp native search
+        print(f"\n[1/3] Trying built-in search...")
         videos = ytdlp_native_search(site_domain, keyword, num=8)
-        source = "内置搜索"
+        source = "built-in"
 
-        # ===== 第二层：自动爬取搜索结果页 =====
+        # Layer 2: HTML scraping fallback
         if not videos:
-            print(f"[2/3] 内置搜索不支持，尝试自动抓取搜索页...")
+            print(f"[2/3] Built-in not supported, trying page scraping...")
             videos = fetch_search_results(site_url, keyword, max_results=10)
-            source = "网页抓取"
+            source = "web scrape"
         else:
-            print(f"[2/3] 内置搜索命中，跳过网页抓取。")
+            print(f"[2/3] Built-in search succeeded, skipping scraping.")
 
-        # ===== 第三层：兜底，打开浏览器 =====
+        # Layer 3: open browser as last resort
         if not videos:
-            print(f"[3/3] 自动抓取失败，正在打开浏览器...")
-            # 用最通用的搜索模板
+            print(f"[3/3] Auto search failed, opening browser...")
             search_url = site_url.rstrip('/') + f'/search?q={urllib.parse.quote(keyword)}'
             webbrowser.open(search_url)
-            print("\n👉 浏览器已打开该网站搜索页")
-            print("👉 找到想要的视频后，复制地址栏链接回来粘贴\n")
-            url = input("请粘贴视频链接（回车跳过）：").strip()
+            print("\n>> Browser opened with search results.")
+            print(">> Find your video, copy the URL, paste it back here.\n")
+            url = input("Paste video URL (Enter to skip): ").strip()
             if url:
                 download(url, save_dir)
             continue
 
-        # ===== 展示结果，选序号下载 =====
-        print(f"\n[3/3] {source}找到 {len(videos)} 个视频：")
-        print("-"*55)
+        # Show results and let user pick
+        print(f"\n[3/3] {source} found {len(videos)} videos:")
+        print("-" * 55)
         for i, v in enumerate(videos):
             print(f"  {i+1:2d}. {v['title']}")
-        print("-"*55)
+        print("-" * 55)
 
-        sel = input("输入序号下载（回车跳过，输入 o 打开浏览器自己找）：").strip().lower()
+        sel = input("Enter number to download (Enter=skip, o=open browser): ").strip().lower()
         if sel == 'o':
             search_url = site_url.rstrip('/') + f'/search?q={urllib.parse.quote(keyword)}'
             webbrowser.open(search_url)
-            url = input("找到视频后粘贴链接：").strip()
+            url = input("Paste video URL from browser: ").strip()
             if url:
                 download(url, save_dir)
         elif sel.isdigit():
             idx = int(sel) - 1
             if 0 <= idx < len(videos):
-                print(f"\n即将下载：{videos[idx]['title']}")
+                print(f"\nDownloading: {videos[idx]['title']}")
                 download(videos[idx]['url'], save_dir)
             else:
-                print("序号无效。")
+                print("Invalid number.")
 
 
 if __name__ == "__main__":
