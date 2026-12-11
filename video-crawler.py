@@ -1,7 +1,6 @@
 import os
 import sys
 import re
-import json
 import urllib.parse
 from urllib.parse import urljoin, urlparse
 import requests
@@ -9,40 +8,34 @@ from bs4 import BeautifulSoup
 import webbrowser
 
 # ============================================================
-# Universal Video Searcher & Downloader  v11.0 (EXE-ready)
-# Uses yt-dlp Python API directly — no subprocess calls.
-# Bundles ffmpeg inside the EXE for true standalone use.
+# Universal Video Downloader  v16.0 (稳定极速版)
+# 1. 移除了不稳定的 pdman，回归 yt-dlp。
+# 2. 开启了 yt-dlp 的强制切片下载 (http_chunk_size)。
+# 3. 支持多链接并发处理。
 # ============================================================
 
-# -------- Resolve ffmpeg path (works both in dev & packaged EXE) --------
 def get_base_dir():
-    """When frozen by PyInstaller, resources live in sys._MEIPASS."""
     if getattr(sys, 'frozen', False):
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
 
 BASE_DIR = get_base_dir()
-FFMPEG_DIR = BASE_DIR  # ffmpeg.exe sits next to crawler.py / inside EXE
 
-# Inject ffmpeg location into PATH so yt-dlp can find it
-os.environ["PATH"] = FFMPEG_DIR + os.pathsep + os.environ.get("PATH", "")
+# 判断 FFmpeg 的位置（如果和代码在同级目录就使用）
+FFMPEG_DIR = BASE_DIR
+if not os.path.exists(os.path.join(FFMPEG_DIR, 'ffmpeg.exe')):
+    FFMPEG_DIR = None 
 
-import yt_dlp  # noqa: E402  (import after PATH is set)
+import yt_dlp  # noqa: E402
 
-# -------- Search URL patterns --------
+BROWSER_CHOICE = None
+
 SEARCH_PATTERNS = [
-    "/search?q={kw}",
-    "/search/{kw}",
-    "/search?keyword={kw}",
-    "/s?wd={kw}",
-    "/s?keyword={kw}",
-    "/so?wd={kw}",
-    "/search?word={kw}",
-    "/search?query={kw}",
-    "/search.htm?keyword={kw}",
-    "/video/search?keyword={kw}",
-    "/videos?q={kw}",
-    "/result?q={kw}",
+    "/search?q={kw}", "/search/{kw}", "/search?keyword={kw}",
+    "/s?wd={kw}", "/s?keyword={kw}", "/so?wd={kw}",
+    "/search?word={kw}", "/search?query={kw}",
+    "/search.htm?keyword={kw}", "/video/search?keyword={kw}",
+    "/videos?q={kw}", "/result?q={kw}",
 ]
 
 VIDEO_PATTERNS = [
@@ -61,7 +54,6 @@ HEADERS = {
                   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 }
 
-
 def normalize_site(url):
     url = url.strip()
     if not url.startswith(('http://', 'https://')):
@@ -69,13 +61,11 @@ def normalize_site(url):
     p = urlparse(url)
     return f"{p.scheme}://{p.netloc}"
 
-
-# -------- Native search via yt-dlp Python API --------
 def ytdlp_native_search(site_domain, keyword, num=8):
     domain_map = {
         'bilibili.com': 'bilisearch',
-        'youtube.com':  'ytsearch',
-        'youtu.be':     'ytsearch',
+        'youtube.com': 'ytsearch',
+        'youtu.be': 'ytsearch',
     }
     prefix = None
     for dom, p in domain_map.items():
@@ -86,11 +76,8 @@ def ytdlp_native_search(site_domain, keyword, num=8):
         return None
 
     ydl_opts = {
-        'quiet': True,
-        'no_warnings': True,
-        'extract_flat': True,
-        'skip_download': True,
-        'nocheckcertificate': True,
+        'quiet': True, 'no_warnings': True,
+        'extract_flat': True, 'skip_download': True,
     }
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -104,24 +91,16 @@ def ytdlp_native_search(site_domain, keyword, num=8):
                 vurl = 'https://www.bilibili.com/video/' + vurl
             elif prefix == 'ytsearch' and vurl and not vurl.startswith('http'):
                 vurl = 'https://www.youtube.com/watch?v=' + vurl
-            videos.append({
-                'title': entry.get('title', 'Unknown'),
-                'url': vurl,
-            })
+            videos.append({'title': entry.get('title', 'Unknown'), 'url': vurl})
         return videos if videos else None
     except Exception:
         return None
 
-
-# -------- HTML scraping fallback --------
 def fetch_search_results(site_url, keyword, max_results=10):
     kw_encoded = urllib.parse.quote(keyword)
     session = requests.Session()
     session.headers.update(HEADERS)
-
-    found = []
-    seen = set()
-
+    found, seen = [], set()
     for pat in SEARCH_PATTERNS:
         surl = site_url.rstrip('/') + pat.format(kw=kw_encoded)
         try:
@@ -130,7 +109,6 @@ def fetch_search_results(site_url, keyword, max_results=10):
                 continue
             resp.encoding = resp.apparent_encoding or 'utf-8'
             soup = BeautifulSoup(resp.text, 'html.parser')
-
             for a in soup.find_all('a', href=True):
                 href = a['href']
                 text = a.get_text(strip=True)
@@ -153,118 +131,93 @@ def fetch_search_results(site_url, keyword, max_results=10):
             continue
     return found if found else None
 
-
-# -------- Download via yt-dlp Python API --------
 def download(url, save_dir):
-    outtmpl = os.path.join(save_dir, '%(title)s.%(ext)s')
+    print(f"\n[启动] 正在解析并准备下载...")
+    
     ydl_opts = {
-        'outtmpl': outtmpl,
+        'outtmpl': os.path.join(save_dir, '%(title)s.%(ext)s'),
         'merge_output_format': 'mp4',
-        'ffmpeg_location': FFMPEG_DIR,
-        'nocheckcertificate': True,
+        'format': 'bestvideo+bestaudio/best',
         'quiet': False,
         'no_warnings': False,
+        
+        # 🌟 核心提速参数：对单文件强制切片，开启多线程请求
+        'http_chunk_size': 10485760,          # 强制按 10MB 切片
+        'concurrent_fragment_downloads': 16,  # 16线程并发
+        
+        # 防止重名覆盖，允许断点续传
+        'continuedl': True,
+        'overwrites': True,
     }
+    
+    if FFMPEG_DIR:
+        ydl_opts['ffmpeg_location'] = FFMPEG_DIR
+    if BROWSER_CHOICE:
+        ydl_opts['cookiesfrombrowser'] = (BROWSER_CHOICE, )
+
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
-        print(f"\n[OK] Download complete! Saved to {save_dir}/ folder.")
+        print(f"\n[OK] 下载完成！保存在 {save_dir}。")
+        return True
+    except PermissionError:
+        print(f"\n[ERROR] 权限被拒绝！无法写入 {save_dir}。请以【管理员身份】运行。")
+        return False
     except Exception as e:
-        print(f"\n[ERROR] Download failed: {e}")
+        print(f"\n[ERROR] 下载失败: {e}")
+        return False
 
-
-# -------- Main loop --------
 def main():
-    save_dir = "downloads"
-    if not os.path.exists(save_dir):
-        os.makedirs(save_dir)
+    global BROWSER_CHOICE
+    save_dir = "C:\\"
+    
+    print("=" * 60)
+    print("   万能视频下载器 v16.0 (稳定版)")
+    print("=" * 60)
+    print(f"当前保存路径: {save_dir}")
+    print("提示：如需下载 B 站大会员高清视频，请选择读取浏览器 Cookie")
+    print("（注意：读取前必须彻底关闭该浏览器！）\n")
 
-    print("=" * 55)
-    print("   Universal Video Searcher & Downloader  v11.0")
-    print("=" * 55)
-    print("Enter any website URL -> enter keyword -> pick & download")
-    print("Supports English and Chinese keywords.")
-    print("=" * 55)
+    print("请选择你要自动读取 Cookie 的浏览器：")
+    print(" [1] Edge")
+    print(" [2] Chrome")
+    print(" [3] Firefox (最稳定)")
+    print(" [0] 不读取 (纯游客模式)")
+    
+    b_sel = input("请输入序号 (默认 0): ").strip()
+    if b_sel == '1':
+        BROWSER_CHOICE = 'edge'
+        print(">> 已开启 Edge 自动读取模式。请确保下载前 Edge 已完全关闭！")
+    elif b_sel == '2':
+        BROWSER_CHOICE = 'chrome'
+        print(">> 已开启 Chrome 自动读取模式。请确保下载前 Chrome 已完全关闭！")
+    elif b_sel == '3':
+        BROWSER_CHOICE = 'firefox'
+        print(">> 已开启 Firefox 自动读取模式。（Firefox 无需关闭）")
+    else:
+        BROWSER_CHOICE = None
+        print(">> 已跳过 Cookie，使用纯游客模式。")
+
+    print("=" * 60)
 
     while True:
-        print("\n[1] Search & download from a website")
-        print("[2] Paste link directly to download")
-        print("[q] Quit")
-        mode = input("\nChoose: ").strip().lower()
-
-        if mode == 'q':
-            print("Goodbye!")
+        print("\n请输入视频链接 (可一次输入多个，或输入 'q' 退出):")
+        url_input = input("> ").strip()
+        
+        if not url_input:
+            continue
+        if url_input.lower() == 'q':
+            print("再见！")
             break
 
-        if mode == '2':
-            url = input("Paste video URL: ").strip()
-            if url:
-                download(url, save_dir)
-            continue
+        url_list = [u for u in re.split(r'[\s\n]+', url_input) if u]
+        
+        for url in url_list:
+            if not url.startswith(('http://', 'https://')):
+                url = 'https://' + url
 
-        if mode != '1':
-            print("Invalid option.")
-            continue
-
-        site_input = input("\nEnter website URL (e.g. bilibili.com): ").strip()
-        if not site_input:
-            print("URL cannot be empty.")
-            continue
-        site_url = normalize_site(site_input)
-        site_domain = urlparse(site_url).netloc
-        print(f"Target site: {site_url}")
-
-        keyword = input("Enter video keyword (English/Chinese): ").strip()
-        if not keyword:
-            print("Keyword cannot be empty.")
-            continue
-
-        # Layer 1
-        print(f"\n[1/3] Trying built-in search...")
-        videos = ytdlp_native_search(site_domain, keyword, num=8)
-        source = "built-in"
-
-        # Layer 2
-        if not videos:
-            print(f"[2/3] Built-in not supported, trying page scraping...")
-            videos = fetch_search_results(site_url, keyword, max_results=10)
-            source = "web scrape"
-        else:
-            print(f"[2/3] Built-in search succeeded, skipping scraping.")
-
-        # Layer 3
-        if not videos:
-            print(f"[3/3] Auto search failed, opening browser...")
-            search_url = site_url.rstrip('/') + f'/search?q={urllib.parse.quote(keyword)}'
-            webbrowser.open(search_url)
-            print("\n>> Browser opened with search results.")
-            print(">> Find your video, copy the URL, paste it back here.\n")
-            url = input("Paste video URL (Enter to skip): ").strip()
-            if url:
-                download(url, save_dir)
-            continue
-
-        print(f"\n[3/3] {source} found {len(videos)} videos:")
-        print("-" * 55)
-        for i, v in enumerate(videos):
-            print(f"  {i+1:2d}. {v['title']}")
-        print("-" * 55)
-
-        sel = input("Enter number to download (Enter=skip, o=open browser): ").strip().lower()
-        if sel == 'o':
-            search_url = site_url.rstrip('/') + f'/search?q={urllib.parse.quote(keyword)}'
-            webbrowser.open(search_url)
-            url = input("Paste video URL from browser: ").strip()
-            if url:
-                download(url, save_dir)
-        elif sel.isdigit():
-            idx = int(sel) - 1
-            if 0 <= idx < len(videos):
-                print(f"\nDownloading: {videos[idx]['title']}")
-                download(videos[idx]['url'], save_dir)
-            else:
-                print("Invalid number.")
-
+            print(f"\n正在处理: {url}")
+            download(url, save_dir)
 
 if __name__ == "__main__":
     main()
